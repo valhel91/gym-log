@@ -44,7 +44,7 @@ const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let loadFailed = false;
-let data = { sessions: [], draft: null, goals: {}, deleted: {}, goalsAt: 0 };
+let data = { sessions: [], draft: null, drafts: {}, goals: {}, deleted: {}, goalsAt: 0 };
 try { const raw = localStorage.getItem(KEY); if (raw) data = clean(JSON.parse(raw)); }
 catch { loadFailed = true; }
 let tab = 'workout', picked = '', open = null, cur = null, picking = false;
@@ -54,9 +54,9 @@ function clean(d) {
   const session = s => {
     if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s.date) || !Array.isArray(s.exercises)) throw new Error('Damaged session');
     return { id: String(s.id || uid()), at: Number(s.at) || 0, date: s.date, name: String(s.name || ''), notes: String(s.notes || ''),
-      exercises: s.exercises.map(e => ({ name: String(e.name || ''), next: String(e.next || ''), sets: (e.sets || []).map(x => ({ kg: Number(x.kg) || 0, reps: Number(x.reps) || 0, ...(x.done ? { done: true } : {}) })) })) };
+      exercises: s.exercises.map(e => ({ name: String(e.name || ''), ...(e.note != null || e.next ? { note: String(e.note ?? e.next) } : {}), sets: (e.sets || []).map(x => ({ kg: Number(x.kg) || 0, reps: Number(x.reps) || 0, ...(x.done ? { done: true } : {}) })) })) };
   };
-  return { seeded: !!d.seeded, goalsAt: Number(d.goalsAt) || 0, deleted: Object.fromEntries(Object.entries(d.deleted || {}).map(([k, v]) => [k, Number(v) || 0])), sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
+  return { seeded: !!d.seeded, goalsAt: Number(d.goalsAt) || 0, deleted: Object.fromEntries(Object.entries(d.deleted || {}).map(([k, v]) => [k, Number(v) || 0])), sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, drafts: Object.fromEntries(Object.values(d.drafts || {}).map(x => [x.id, session(x)])), goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; }
@@ -96,7 +96,7 @@ function dayPlan(day) {
 }
 function planned(name) {
   const m = meta(name), last = lastTime(name);
-  return { name, next: '', sets: last ? last.sets.map(({ kg, reps }) => ({ kg, reps })) : [0, 0, 0].map(() => ({ kg: 0, reps: m.start })) };
+  return { name, sets: last ? last.sets.map(({ kg, reps }) => ({ kg, reps })) : [0, 0, 0].map(() => ({ kg: 0, reps: m.start })) };
 }
 const undone = e => e.sets.findIndex(s => !s.done);
 function focusSet() {
@@ -110,26 +110,25 @@ function stepper(f, value, label) {
     <button data-act="step" data-f="${f}" data-d="1" aria-label="More, ${label}">+</button></div></div>`;
 }
 function openCard(e, i) {
-  const m = meta(e.name), last = lastTime(e.name), s = e.sets[cur], goal = data.goals[e.name];
+  const m = meta(e.name), last = lastTime(e.name), s = e.sets[cur];
   return `<section class="card open"><h2>${esc(e.name)}</h2>
     ${last ? `<p class="muted">${showDate(last.date, { day: 'numeric', month: 'short' })}: ${esc(setsText(e.name, last.sets))}</p>` : ''}
-    ${goal ? `<p class="goal">${esc(goal)}</p>` : ''}
+    <textarea class="note" data-f="note" rows="${(e.note ?? data.goals[e.name]) ? 3 : 1}" placeholder="Note for next time" aria-label="Note for next time">${esc(e.note ?? data.goals[e.name] ?? '')}</textarea>
     <div class="chips">${e.sets.map((x, j) => `<button data-act="set" data-j="${j}" ${j === cur ? 'aria-current="true"' : ''} class="${x.done ? 'done' : ''}" aria-label="Set ${j + 1}${x.done ? ', done' : ''}">${x.done ? '✓ ' : ''}${x.kg ? `${Math.abs(x.kg)}×` : ''}${x.reps}</button>`).join('')}<button data-act="add-set" aria-label="Add set">+</button></div>
     <div class="steppers">${m.body ? '' : stepper('kg', Math.abs(s.kg), m.unit)}${stepper('reps', s.reps, m.reps)}</div>
-    <button class="big ${s.done ? '' : 'primary'}" data-act="done">${s.done ? `Undo set ${cur + 1}` : `Set ${cur + 1} done`}</button>
-    ${undone(e) < 0 ? `<label style="margin-top:12px">Note for next time (optional)<input data-f="next" value="${esc(e.next)}" autocomplete="off"></label>` : ''}</section>`;
+    <button class="big ${s.done ? '' : 'primary'}" data-act="done">${s.done ? `Undo set ${cur + 1}` : `Set ${cur + 1} done`}</button></section>`;
 }
 function workout() {
   const d = data.draft;
   if (!d) {
     const days = [...new Set([...Object.keys(DAYS), ...sorted().map(s => s.name).filter(Boolean)])];
-    return `<h1>Workout</h1><p class="muted">${showDate(today())}</p><p class="muted" data-sync>${syncText()}</p><div class="stack">
+    return `<h1>Workout</h1><p class="muted">${showDate(today())}</p>${syncLine()}<div class="stack">
       ${days.map(n => { const s = sorted().find(s => same(s.name, n)); return `<button class="day" data-act="start" data-day="${esc(n)}"><b>${esc(n)}</b><span class="muted">${s ? `Last ${showDate(s.date, { day: 'numeric', month: 'short' })}` : 'Not logged yet'}</span></button>`; }).join('')}
       <button data-act="start" data-day="">Other workout</button></div>`;
   }
   focusSet();
   const editing = find(d.id), left = [...new Set([...Object.keys(EXERCISES), ...names()])].filter(n => !meta(n).visit && !d.exercises.some(e => same(e.name, n)));
-  return `<div class="row between"><h1>${esc(d.name || 'Workout')}</h1><input class="date" type="date" data-f="date" value="${d.date}" aria-label="Date"></div>
+  return `<div class="row between"><h1>${esc(d.name || 'Workout')}</h1><input class="date" type="date" data-f="date" value="${d.date}" aria-label="Date"></div>${syncLine()}
     ${d.exercises.map((e, i) => { if (i === open) return openCard(e, i); const n = e.sets.filter(s => s.done).length;
       return `<button class="card ex" data-act="open" data-i="${i}"><b>${esc(e.name)}</b><span class="muted">${n ? `${n === e.sets.length ? '✓ ' : ''}${esc(setsText(e.name, e.sets.filter(s => s.done)))}` : esc(setsText(e.name, e.sets))}</span></button>`; }).join('')}
     <div class="stack">${picking || !d.exercises.length ? `<h2>Add exercise</h2><div class="pick">${left.map(n => `<button data-act="add-ex" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>
@@ -142,7 +141,7 @@ function workout() {
 
 function history() {
   const list = sorted();
-  return `<h1>History</h1><p class="muted">${plural(list.length, 'session')} logged</p><p class="muted" data-sync>${syncText()}</p>${syncCard()}
+  return `<h1>History</h1><p class="muted">${plural(list.length, 'session')} logged</p>${syncLine()}${syncCard()}
     ${list.map(s => `<details class="card"><summary><b>${esc(s.name || 'Session')}</b><br><span class="muted">${showDate(s.date)}, ${plural(s.exercises.length, 'exercise')}</span></summary>
       <ul>${s.exercises.map(e => `<li><b>${esc(e.name)}</b><br>${esc(setsText(e.name, e.sets))}</li>`).join('')}</ul>
       ${s.notes ? `<p class="muted" style="white-space:pre-wrap">${esc(s.notes)}</p>` : ''}
@@ -160,6 +159,8 @@ function series(name) {
     return sets.length ? [{ date: s.date, sets }] : [];
   });
   const [title, unit, value] = m.reps === 'seconds' ? ['Longest hold', 's', x => Math.max(...x.map(s => s.reps))]
+    // Assisted reps are easier, so adding them in would make a helped day look like the best one.
+    : pts.some(p => p.sets.some(s => s.kg < 0)) && pts.some(p => p.sets.some(s => s.kg === 0)) ? ['Reps without assistance', 'reps', x => x.reduce((n, s) => n + (s.kg === 0 ? s.reps : 0), 0)]
     : pts.every(p => p.sets.every(s => s.kg <= 0)) ? ['Total reps', 'reps', x => x.reduce((n, s) => n + s.reps, 0)]
     : ['Heaviest set', m.unit, x => Math.max(...x.map(s => s.kg))];
   return { title, unit, pts: pts.map(p => ({ ...p, v: value(p.sets) })) };
@@ -217,7 +218,7 @@ const API = 'https://api.github.com/repos/valhel91/gym-log-data/contents/data.js
 const TOKEN = 'gym-log:token', PENDING = 'gym-log:pending';
 const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const store = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* Shown as not saved. */ } };
-let syncing = false, rev = 0, savedAt = null, problem = '', retry;
+let syncing = false, rev = 0, savedAt = null, problem = '', keyRefused = false, announce = false, retry, draftTimer;
 function syncText() {
   if (!stored(TOKEN)) return 'Online saving is off. Workouts are only on this device.';
   if (problem) return problem;
@@ -226,7 +227,7 @@ function syncText() {
   return savedAt ? `✓ All workouts saved online, checked ${savedAt}` : 'Checking the online copy…';
 }
 function syncCard() {
-  if (stored(TOKEN)) return '';
+  if (stored(TOKEN) && !keyRefused) return '';
   return `<section class="card"><h2>Turn on online saving</h2><ol class="steps">
     <li><a href="https://github.com/settings/personal-access-tokens/new?name=gym-log&description=Gym+log+app&target_name=valhel91&expires_in=365&contents=write" target="_blank" rel="noopener">Create a key on GitHub</a></li>
     <li>Under Repository access, choose <b>Only select repositories</b>, then <b>gym-log-data</b>.</li>
@@ -234,17 +235,32 @@ function syncCard() {
     <li>Generate the key, copy it and paste it here.</li></ol>
     <div class="row"><input id="token" type="password" placeholder="github_pat_…" aria-label="GitHub key" autocomplete="off"><button class="primary" data-act="connect">Turn on</button></div></section>`;
 }
-const showSync = () => document.querySelectorAll('[data-sync]').forEach(n => n.textContent = syncText());
-function changed() { rev++; store(PENDING, '1'); sync(); }
+const syncBad = () => !stored(TOKEN) || !!problem;
+const syncLine = () => `<p class="muted ${syncBad() ? 'bad' : ''}" data-sync>${syncText()}</p>`;
+const showSync = () => document.querySelectorAll('[data-sync]').forEach(n => { n.textContent = syncText(); n.classList.toggle('bad', syncBad()); });
+function changed() { rev++; announce = true; store(PENDING, '1'); sync(); }
+// Sets in an unfinished workout go online shortly after the last tap, not on every tap.
+function touched() {
+  if (!data.draft) return;
+  data.draft.at = Date.now(); rev++; store(PENDING, '1'); showSync();
+  clearTimeout(draftTimer); draftTimer = setTimeout(sync, 8000);
+}
 const byKey = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : 1));
 // Cleaning first puts fields in one fixed order, so equal data always gives equal text.
-const payload = d => JSON.stringify({ sessions: clean({ ...d, draft: null }).sessions.sort((a, b) => a.id < b.id ? -1 : 1), deleted: byKey(d.deleted), goals: byKey(d.goals), goalsAt: d.goalsAt }, null, 1);
+const payload = d => JSON.stringify({ sessions: clean({ ...d, draft: null }).sessions.sort((a, b) => a.id < b.id ? -1 : 1), deleted: byKey(d.deleted), drafts: byKey(clean({ ...d, sessions: [], draft: null }).drafts), goals: byKey(d.goals), goalsAt: d.goalsAt }, null, 1);
 // Per session, the latest change wins, whichever device made it.
 function merge(a, b) {
   const deleted = { ...a.deleted }, sessions = new Map();
   for (const [k, t] of Object.entries(b.deleted)) deleted[k] = Math.max(t, deleted[k] || 0);
   for (const s of [...b.sessions, ...a.sessions]) if (!sessions.has(s.id) || s.at >= sessions.get(s.id).at) sessions.set(s.id, s);
-  return { deleted, sessions: [...sessions.values()].filter(s => !(deleted[s.id] >= s.at)), goalsAt: Math.max(a.goalsAt, b.goalsAt),
+  // An unfinished workout is over once its session was saved or it was deleted, on any device.
+  const drafts = {};
+  for (const x of [...Object.values(b.drafts), ...Object.values(a.drafts), a.draft]) {
+    if (!x || deleted[x.id] >= x.at || sessions.get(x.id)?.at >= x.at) continue;
+    if (!drafts[x.id] || x.at >= drafts[x.id].at) drafts[x.id] = x;
+  }
+  const draft = drafts[a.draft?.id] || Object.values(drafts).sort((x, y) => y.at - x.at)[0] || null;
+  return { drafts, draft, deleted, sessions: [...sessions.values()].filter(s => !(deleted[s.id] >= s.at)), goalsAt: Math.max(a.goalsAt, b.goalsAt),
     goals: a.goalsAt === b.goalsAt ? { ...b.goals, ...a.goals } : a.goalsAt > b.goalsAt ? a.goals : b.goals };
 }
 async function github(token, body) {
@@ -258,7 +274,7 @@ const decode = t => new TextDecoder().decode(Uint8Array.from(atob(t.replace(/\s/
 async function sync() {
   const token = stored(TOKEN);
   if (!token || syncing || loadFailed) return;
-  syncing = true; problem = ''; clearTimeout(retry); showSync();
+  syncing = true; problem = ''; keyRefused = false; clearTimeout(draftTimer); clearTimeout(retry); showSync();
   let again = false;
   try {
     for (let tries = 0; ; tries++) {
@@ -266,20 +282,22 @@ async function sync() {
       // Anything unreadable stops here rather than being overwritten.
       if (file.encoding !== 'base64') throw Object.assign(new Error('Unreadable'), { unreadable: true });
       let remote; try { remote = clean(JSON.parse(decode(file.content))); } catch { throw Object.assign(new Error('Unreadable'), { unreadable: true }); }
-      const before = payload(data), at = rev;
+      const before = payload(data), at = rev, had = data.draft, view = () => payload({ ...data, drafts: {} }), seen = view();
       Object.assign(data, merge(data, remote));
       const now = payload(data);
-      if (now !== before) { if (!save()) throw new Error('Local save failed'); if (!data.draft && !app.contains(document.activeElement)) render(); }
+      if (now !== before) { if (!save()) throw new Error('Local save failed'); }
+      if (data.draft !== had) { open = cur = null; render(); }
+      else if (!data.draft && view() !== seen && !app.contains(document.activeElement)) render();
       if (now !== payload(remote)) {
         try { await github(token, { message: `Save workouts ${today()}`, content: encode(now), sha: file.sha }); }
         catch (e) { if (e.status === 409 && tries < 4) continue; throw e; }
       }
-      if (rev === at) { if (stored(PENDING)) toast('Saved online.'); store(PENDING, null); } else again = true;
+      if (rev === at) { if (announce) toast('Saved online.'); announce = false; store(PENDING, null); } else again = true;
       break;
     }
     const d = new Date(); savedAt = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   } catch (e) {
-    if ([401, 403, 404].includes(e.status)) problem = 'Not saved online: GitHub did not accept the key.';
+    if ([401, 403, 404].includes(e.status)) { problem = 'Not saved online: GitHub did not accept the key. Add a new one under History.'; keyRefused = true; if (tab === 'history' && !app.contains(document.activeElement)) render(); }
     else if (e.unreadable) problem = 'Not saved online: the online copy could not be read.';
     else { problem = 'Not saved online yet. It will retry by itself.'; retry = setTimeout(sync, 30000); }
     return e.status;
@@ -320,17 +338,25 @@ const actions = {
     const d = data.draft;
     const kept = d.exercises.map(e => ({ ...e, sets: e.sets.filter(s => s.done) })).filter(e => e.sets.length);
     if (!kept.length) { toast('Mark at least one set done first.'); return false; }
-    const before = copy(data), isNew = !find(d.id);
-    // A note was written for the next time, and that has now happened.
-    for (const e of kept) { if (e.next.trim()) data.goals[e.name] = e.next.trim(); else if (isNew) delete data.goals[e.name]; }
+    const missed = d.exercises.map(e => [e.name, e.sets.filter(s => !s.done).length]).filter(([, n]) => n);
+    if (missed.length && !confirm(`Not marked done, so not saved:\n${missed.map(([n, c]) => `${n}: ${plural(c, 'set')}`).join('\n')}\n\nFinish anyway?`)) return false;
+    const before = copy(data);
+    // A note stays until it is rewritten or cleared.
+    for (const e of d.exercises) if (e.note != null && e.note.trim() !== (data.goals[e.name] || '')) {
+      if (e.note.trim()) data.goals[e.name] = e.note.trim(); else delete data.goals[e.name];
+      data.goalsAt = Date.now();
+    }
     data.sessions = data.sessions.filter(s => s.id !== d.id).concat({ ...d, at: Date.now(), notes: d.notes.trim(), exercises: kept.map(e => ({ name: e.name, sets: e.sets.map(({ kg, reps }) => ({ kg, reps })) })) });
-    data.goalsAt = Date.now(); data.draft = null;
+    delete data.drafts[d.id]; data.draft = null;
     if (!save()) { data = before; return false; }
     changed();
     tab = 'history'; toast('Workout saved.');
   },
-  discard() { const editing = find(data.draft.id); if (!confirm(editing ? 'Drop your changes to this session?' : 'Discard this session?')) return false; data.draft = null; },
-  edit(b) { if (data.draft && data.draft.id !== b.dataset.id) { toast('Finish or discard the current session first.'); return false; } if (!data.draft) { data.draft = copy(find(b.dataset.id)); data.draft.exercises.forEach(e => { e.next = ''; e.sets.forEach(s => s.done = true); }); open = 0; cur = null; } tab = 'workout'; },
+  discard() { const editing = find(data.draft.id); if (!confirm(editing ? 'Drop your changes to this session?' : 'Discard this session?')) return false;
+    // Marked as over, so a copy online or on another device does not bring it back.
+    if (editing) editing.at = Date.now(); else data.deleted[data.draft.id] = Date.now();
+    delete data.drafts[data.draft.id]; data.draft = null; changed(); announce = false; },
+  edit(b) { if (data.draft && data.draft.id !== b.dataset.id) { toast('Finish or discard the current session first.'); return false; } if (!data.draft) { data.draft = copy(find(b.dataset.id)); data.draft.exercises.forEach(e => { e.sets.forEach(s => s.done = true); }); open = 0; cur = null; } tab = 'workout'; },
   del(b) { const s = find(b.dataset.id); if (!confirm(`Delete ${s.name || 'the session'} from ${showDate(s.date)}?`)) return false; data.sessions = data.sessions.filter(x => x !== s); data.deleted[s.id] = Date.now(); changed(); if (data.draft?.id === s.id) data.draft = null; },
   export() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); a.download = `gym-log-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); return false; },
   import() { document.getElementById('file').click(); return false; },
@@ -350,6 +376,7 @@ document.addEventListener('click', ev => {
   if (b.dataset.tab) { tab = b.dataset.tab; render(); scrollTo(0, 0); return; }
   const act = b.dataset.act; if (!act || actions[act](b) === false) return;
   const { f, d } = b.dataset;
+  if (!['open', 'set', 'pick', 'finish', 'discard', 'del', 'connect', 'disconnect'].includes(act)) touched();
   save(); render();
   if (['start', 'finish', 'edit', 'discard'].includes(act)) scrollTo(0, 0);
   else if (['done', 'open', 'add-ex', 'add-new'].includes(act)) app.querySelector('.open')?.scrollIntoView({ block: 'nearest' });
@@ -359,9 +386,10 @@ document.addEventListener('click', ev => {
 document.addEventListener('input', ev => {
   const { f } = ev.target.dataset, v = ev.target.value, d = data.draft;
   if (f === 'pick') { picked = v; render(); return; }
-  if (!d || !['date', 'notes', 'next'].includes(f)) return;
-  if (f === 'next') d.exercises[open].next = v;
+  if (!d || !['date', 'notes', 'note'].includes(f)) return;
+  if (f === 'note') d.exercises[open].note = v;
   else if (f === 'notes' || v) d[f] = v;
+  touched();
   save();
 });
 document.addEventListener('focusin', ev => { if (ev.target.matches('.stepper input')) ev.target.select(); });
@@ -370,7 +398,7 @@ document.addEventListener('change', async ev => {
     const n = num(ev.target.value); if (n !== null) change(ev.target.dataset.f, n);
     ev.target.value = Math.abs(data.draft.exercises[open].sets[cur][ev.target.dataset.f]);
     app.querySelectorAll('.chips [data-act=set]').forEach((b, j) => { const x = data.draft.exercises[open].sets[j]; b.textContent = `${x.done ? '✓ ' : ''}${x.kg ? `${Math.abs(x.kg)}×` : ''}${x.reps}`; });
-    save(); return;
+    touched(); save(); return;
   }
   if (ev.target.id !== 'file' || !ev.target.files[0]) return;
   try {
@@ -380,14 +408,15 @@ document.addEventListener('change', async ev => {
     // A restore replaces the online copy too, so it has to count as the newest change.
     const now = Date.now(); data.goalsAt = now;
     data.sessions.forEach(s => { s.at = now; delete data.deleted[s.id]; });
-    before.sessions.forEach(s => { if (!find(s.id)) data.deleted[s.id] = now; }); open = cur = null;
+    [...before.sessions, ...Object.values(before.drafts), before.draft].forEach(s => { if (s && !find(s.id)) data.deleted[s.id] = now; });
+    data.drafts = {}; if (data.draft) { data.draft.at = now + 1; if (!find(data.draft.id)) delete data.deleted[data.draft.id]; } open = cur = null;
     if (save()) { toast('Backup restored.'); changed(); } else data = before;
     render();
   } catch { toast('That file is not a gym log backup.'); }
   finally { ev.target.value = ''; }
 });
 // Two open tabs would otherwise overwrite each other's sessions.
-addEventListener('storage', ev => { if (ev.key === KEY && ev.newValue) { data = clean(JSON.parse(ev.newValue)); render(); } });
+addEventListener('storage', ev => { if (ev.key === KEY && ev.newValue) { data = clean(JSON.parse(ev.newValue)); open = cur = null; render(); } });
 // Adds the published history once per browser, keeping anything already logged there.
 async function seed() {
   if (loadFailed || data.seeded) return;
@@ -405,5 +434,5 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 render();
 // Phones pause pages in the background, so coming back is the moment to catch up.
 addEventListener('online', () => sync());
-document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden || stored(PENDING)) sync(); });
 seed().finally(() => sync());
