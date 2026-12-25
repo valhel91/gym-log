@@ -2,6 +2,10 @@
 const KEY = 'gym-log:v1';
 // unit: what the weight counts. step: the smallest weight change on that equipment.
 const EXERCISES = {
+  'Assist Chin': { unit: 'kg assist', step: 5, assist: true },
+  'Chest Press (Insignia)': { unit: 'kg', step: 2.5 },
+  'Shoulder Press (Insignia)': { unit: 'kg', step: 2.5 },
+  'Narrow Row (Insignia)': { unit: 'kg', step: 2.5 },
   'Kitsas seljatõmme (masin)': { unit: 'kg per side', step: 1.25 },
   'Negatiivsed lõuatõmbed': { unit: 'kg assist', step: 7, assist: true },
   'Rinnalt surumine (Smith)': { unit: 'kg per side', step: 1.25 },
@@ -21,7 +25,7 @@ const EXERCISES = {
   'Kickbacks': { unit: 'kg', step: 2.5, reps: 'reps per leg' },
 };
 const DAYS = {
-  'Ülakeha': ['Negatiivsed lõuatõmbed', 'Rinnalt surumine (Smith)', 'Kitsas seljatõmme (masin)', 'Biitseps (hantlid)', 'Õlapress (Smith)', 'Face pulls (plokk)', 'Triitseps (kaablitel)', 'Õlapress (Technogym masin)'],
+  'Ülakeha': ['Assist Chin', 'Chest Press (Insignia)', 'Shoulder Press (Insignia)', 'Narrow Row (Insignia)', 'Biitseps (hantlid)', 'Face pulls (plokk)', 'Triitseps (kaablitel)'],
   'Alakeha': ['Rumeenia jõutõmme (RDL)', 'Puusatõsted (Booty Builder)', 'Bulgaaria käärkükk', 'Abduction (Booty Builder)', 'Plank'],
   'Kogu keha': ['Kätekõverdused', 'Negatiivsed lõuatõmbed', 'Õlatõsted küljele (hantlid)', 'Hyperextensions', 'Kickbacks'],
 };
@@ -86,7 +90,7 @@ function render() {
 }
 
 function dayPlan(day) {
-  const past = sorted().filter(s => same(s.name, day)).slice(0, 3).flatMap(s => s.exercises.map(e => e.name));
+  const past = sorted().find(s => same(s.name, day))?.exercises.map(e => e.name) || [];
   return [...new Set([...past, ...(DAYS[day] || [])])];
 }
 function planned(name) {
