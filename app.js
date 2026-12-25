@@ -44,7 +44,7 @@ const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 let loadFailed = false;
-let data = { sessions: [], draft: null, goals: {} };
+let data = { sessions: [], draft: null, goals: {}, deleted: {}, goalsAt: 0 };
 try { const raw = localStorage.getItem(KEY); if (raw) data = clean(JSON.parse(raw)); }
 catch { loadFailed = true; }
 let tab = 'workout', picked = '', open = null, cur = null, picking = false;
@@ -53,10 +53,10 @@ function clean(d) {
   if (!d || !Array.isArray(d.sessions)) throw new Error('Not a gym log backup');
   const session = s => {
     if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s.date) || !Array.isArray(s.exercises)) throw new Error('Damaged session');
-    return { id: String(s.id || uid()), date: s.date, name: String(s.name || ''), notes: String(s.notes || ''),
+    return { id: String(s.id || uid()), at: Number(s.at) || 0, date: s.date, name: String(s.name || ''), notes: String(s.notes || ''),
       exercises: s.exercises.map(e => ({ name: String(e.name || ''), next: String(e.next || ''), sets: (e.sets || []).map(x => ({ kg: Number(x.kg) || 0, reps: Number(x.reps) || 0, ...(x.done ? { done: true } : {}) })) })) };
   };
-  return { seeded: !!d.seeded, sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
+  return { seeded: !!d.seeded, goalsAt: Number(d.goalsAt) || 0, deleted: Object.fromEntries(Object.entries(d.deleted || {}).map(([k, v]) => [k, Number(v) || 0])), sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; }
@@ -123,7 +123,7 @@ function workout() {
   const d = data.draft;
   if (!d) {
     const days = [...new Set([...Object.keys(DAYS), ...sorted().map(s => s.name).filter(Boolean)])];
-    return `<h1>Workout</h1><p class="muted">${showDate(today())}</p><div class="stack">
+    return `<h1>Workout</h1><p class="muted">${showDate(today())}</p><p class="muted" data-sync>${syncText()}</p><div class="stack">
       ${days.map(n => { const s = sorted().find(s => same(s.name, n)); return `<button class="day" data-act="start" data-day="${esc(n)}"><b>${esc(n)}</b><span class="muted">${s ? `Last ${showDate(s.date, { day: 'numeric', month: 'short' })}` : 'Not logged yet'}</span></button>`; }).join('')}
       <button data-act="start" data-day="">Other workout</button></div>`;
   }
@@ -142,13 +142,14 @@ function workout() {
 
 function history() {
   const list = sorted();
-  return `<h1>History</h1><p class="muted">${plural(list.length, 'session')} logged</p>
+  return `<h1>History</h1><p class="muted">${plural(list.length, 'session')} logged</p><p class="muted" data-sync>${syncText()}</p>${syncCard()}
     ${list.map(s => `<details class="card"><summary><b>${esc(s.name || 'Session')}</b><br><span class="muted">${showDate(s.date)}, ${plural(s.exercises.length, 'exercise')}</span></summary>
       <ul>${s.exercises.map(e => `<li><b>${esc(e.name)}</b><br>${esc(setsText(e.name, e.sets))}</li>`).join('')}</ul>
       ${s.notes ? `<p class="muted" style="white-space:pre-wrap">${esc(s.notes)}</p>` : ''}
       <div class="row"><button data-act="edit" data-id="${esc(s.id)}">Edit</button><button class="plain danger" data-act="del" data-id="${esc(s.id)}">Delete</button></div></details>`).join('')}
-    <section class="card"><h2>Backup</h2><p class="muted">Your log is stored only in this browser. Save a backup file now and then, or use one to move to another phone.</p>
+    <section class="card"><h2>Backup</h2><p class="muted">A file copy of your log, in case you want one.</p>
       <div class="row" style="margin-top:12px"><button data-act="export">Save backup</button><button data-act="import">Restore backup</button></div>
+      ${stored(TOKEN) ? '<div class="row" style="margin-top:12px"><button data-act="sync-now">Save online now</button><button class="plain" data-act="disconnect">Turn off online saving</button></div>' : ''}
       <input type="file" id="file" accept=".json,application/json" hidden></section>`;
 }
 
@@ -211,7 +212,89 @@ function bindChart() {
 
 const find = id => data.sessions.find(s => s.id === id);
 const copy = o => JSON.parse(JSON.stringify(o));
+// Online saving. The key stays out of `data`, so it never ends up in a backup file.
+const API = 'https://api.github.com/repos/valhel91/gym-log-data/contents/data.json';
+const TOKEN = 'gym-log:token', PENDING = 'gym-log:pending';
+const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const store = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* Shown as not saved. */ } };
+let syncing = false, rev = 0, savedAt = null, problem = '', retry;
+function syncText() {
+  if (!stored(TOKEN)) return 'Online saving is off. Workouts are only on this device.';
+  if (problem) return problem;
+  if (syncing) return 'Saving online…';
+  if (stored(PENDING)) return 'Not saved online yet.';
+  return savedAt ? `✓ All workouts saved online, checked ${savedAt}` : 'Checking the online copy…';
+}
+function syncCard() {
+  if (stored(TOKEN)) return '';
+  return `<section class="card"><h2>Turn on online saving</h2><ol class="steps">
+    <li><a href="https://github.com/settings/personal-access-tokens/new?name=gym-log&description=Gym+log+app&target_name=valhel91&expires_in=365&contents=write" target="_blank" rel="noopener">Create a key on GitHub</a></li>
+    <li>Under Repository access, choose <b>Only select repositories</b>, then <b>gym-log-data</b>.</li>
+    <li>Under Permissions, check that <b>Contents</b> is set to <b>Read and write</b>.</li>
+    <li>Generate the key, copy it and paste it here.</li></ol>
+    <div class="row"><input id="token" type="password" placeholder="github_pat_…" aria-label="GitHub key" autocomplete="off"><button class="primary" data-act="connect">Turn on</button></div></section>`;
+}
+const showSync = () => document.querySelectorAll('[data-sync]').forEach(n => n.textContent = syncText());
+function changed() { rev++; store(PENDING, '1'); sync(); }
+const byKey = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : 1));
+// Cleaning first puts fields in one fixed order, so equal data always gives equal text.
+const payload = d => JSON.stringify({ sessions: clean({ ...d, draft: null }).sessions.sort((a, b) => a.id < b.id ? -1 : 1), deleted: byKey(d.deleted), goals: byKey(d.goals), goalsAt: d.goalsAt }, null, 1);
+// Per session, the latest change wins, whichever device made it.
+function merge(a, b) {
+  const deleted = { ...a.deleted }, sessions = new Map();
+  for (const [k, t] of Object.entries(b.deleted)) deleted[k] = Math.max(t, deleted[k] || 0);
+  for (const s of [...b.sessions, ...a.sessions]) if (!sessions.has(s.id) || s.at >= sessions.get(s.id).at) sessions.set(s.id, s);
+  return { deleted, sessions: [...sessions.values()].filter(s => !(deleted[s.id] >= s.at)), goalsAt: Math.max(a.goalsAt, b.goalsAt),
+    goals: a.goalsAt === b.goalsAt ? { ...b.goals, ...a.goals } : a.goalsAt > b.goalsAt ? a.goals : b.goals };
+}
+async function github(token, body) {
+  const r = await fetch(API, { method: body ? 'PUT' : 'GET', cache: 'no-store', signal: AbortSignal.timeout(20000), body: body && JSON.stringify(body),
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw Object.assign(new Error('GitHub refused'), { status: r.status });
+  return r.json();
+}
+const encode = t => { let b = ''; for (const c of new TextEncoder().encode(t)) b += String.fromCharCode(c); return btoa(b); };
+const decode = t => new TextDecoder().decode(Uint8Array.from(atob(t.replace(/\s/g, '')), c => c.charCodeAt(0)));
+async function sync() {
+  const token = stored(TOKEN);
+  if (!token || syncing || loadFailed) return;
+  syncing = true; problem = ''; clearTimeout(retry); showSync();
+  let again = false;
+  try {
+    for (let tries = 0; ; tries++) {
+      const file = await github(token);
+      // Anything unreadable stops here rather than being overwritten.
+      if (file.encoding !== 'base64') throw Object.assign(new Error('Unreadable'), { unreadable: true });
+      let remote; try { remote = clean(JSON.parse(decode(file.content))); } catch { throw Object.assign(new Error('Unreadable'), { unreadable: true }); }
+      const before = payload(data), at = rev;
+      Object.assign(data, merge(data, remote));
+      const now = payload(data);
+      if (now !== before) { if (!save()) throw new Error('Local save failed'); if (!data.draft && !app.contains(document.activeElement)) render(); }
+      if (now !== payload(remote)) {
+        try { await github(token, { message: `Save workouts ${today()}`, content: encode(now), sha: file.sha }); }
+        catch (e) { if (e.status === 409 && tries < 4) continue; throw e; }
+      }
+      if (rev === at) { if (stored(PENDING)) toast('Saved online.'); store(PENDING, null); } else again = true;
+      break;
+    }
+    const d = new Date(); savedAt = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch (e) {
+    if ([401, 403, 404].includes(e.status)) problem = 'Not saved online: GitHub did not accept the key.';
+    else if (e.unreadable) problem = 'Not saved online: the online copy could not be read.';
+    else { problem = 'Not saved online yet. It will retry by itself.'; retry = setTimeout(sync, 30000); }
+    return e.status;
+  } finally { syncing = false; showSync(); if (again) sync(); }
+}
 const actions = {
+  connect() {
+    const t = document.getElementById('token').value.trim(); if (!t) { toast('Paste the key first.'); return false; }
+    store(TOKEN, t); store(PENDING, '1');
+    sync().then(status => {
+      if ([401, 403, 404].includes(status)) { store(TOKEN, null); problem = ''; render(); toast('That key did not work. Check the repository and Contents permission.'); }
+    });
+  },
+  'sync-now'() { sync(); return false; },
+  disconnect() { if (!confirm('Turn off online saving on this device? Your workouts stay here and online.')) return false; store(TOKEN, null); problem = ''; savedAt = null; },
   start(b) { const day = b.dataset.day; data.draft = { id: uid(), date: today(), name: day, notes: '', exercises: [] }; data.draft.exercises = day ? dayPlan(day).map(planned) : []; open = cur = null; picking = false; },
   open(b) { open = +b.dataset.i; cur = null; },
   set(b) { cur = +b.dataset.j; },
@@ -240,14 +323,15 @@ const actions = {
     const before = copy(data), isNew = !find(d.id);
     // A note was written for the next time, and that has now happened.
     for (const e of kept) { if (e.next.trim()) data.goals[e.name] = e.next.trim(); else if (isNew) delete data.goals[e.name]; }
-    data.sessions = data.sessions.filter(s => s.id !== d.id).concat({ ...d, notes: d.notes.trim(), exercises: kept.map(e => ({ name: e.name, sets: e.sets.map(({ kg, reps }) => ({ kg, reps })) })) });
-    data.draft = null;
+    data.sessions = data.sessions.filter(s => s.id !== d.id).concat({ ...d, at: Date.now(), notes: d.notes.trim(), exercises: kept.map(e => ({ name: e.name, sets: e.sets.map(({ kg, reps }) => ({ kg, reps })) })) });
+    data.goalsAt = Date.now(); data.draft = null;
     if (!save()) { data = before; return false; }
+    changed();
     tab = 'history'; toast('Workout saved.');
   },
   discard() { const editing = find(data.draft.id); if (!confirm(editing ? 'Drop your changes to this session?' : 'Discard this session?')) return false; data.draft = null; },
   edit(b) { if (data.draft && data.draft.id !== b.dataset.id) { toast('Finish or discard the current session first.'); return false; } if (!data.draft) { data.draft = copy(find(b.dataset.id)); data.draft.exercises.forEach(e => { e.next = ''; e.sets.forEach(s => s.done = true); }); open = 0; cur = null; } tab = 'workout'; },
-  del(b) { const s = find(b.dataset.id); if (!confirm(`Delete ${s.name || 'the session'} from ${showDate(s.date)}?`)) return false; data.sessions = data.sessions.filter(x => x !== s); if (data.draft?.id === s.id) data.draft = null; },
+  del(b) { const s = find(b.dataset.id); if (!confirm(`Delete ${s.name || 'the session'} from ${showDate(s.date)}?`)) return false; data.sessions = data.sessions.filter(x => x !== s); data.deleted[s.id] = Date.now(); changed(); if (data.draft?.id === s.id) data.draft = null; },
   export() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })); a.download = `gym-log-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); return false; },
   import() { document.getElementById('file').click(); return false; },
 };
@@ -292,8 +376,12 @@ document.addEventListener('change', async ev => {
   try {
     const incoming = clean(JSON.parse(await ev.target.files[0].text()));
     if (!confirm(`Restore ${plural(incoming.sessions.length, 'session')}? This replaces everything logged in this browser.`)) return;
-    const before = data; data = incoming; data.seeded = true; open = cur = null;
-    if (save()) toast('Backup restored.'); else data = before;
+    const before = data; data = incoming; data.seeded = true;
+    // A restore replaces the online copy too, so it has to count as the newest change.
+    const now = Date.now(); data.goalsAt = now;
+    data.sessions.forEach(s => { s.at = now; delete data.deleted[s.id]; });
+    before.sessions.forEach(s => { if (!find(s.id)) data.deleted[s.id] = now; }); open = cur = null;
+    if (save()) { toast('Backup restored.'); changed(); } else data = before;
     render();
   } catch { toast('That file is not a gym log backup.'); }
   finally { ev.target.value = ''; }
@@ -315,4 +403,7 @@ async function seed() {
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
-seed();
+// Phones pause pages in the background, so coming back is the moment to catch up.
+addEventListener('online', () => sync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+seed().finally(() => sync());

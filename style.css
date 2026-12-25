@@ -39,3 +39,4 @@ button.ex{display:grid;gap:2px;width:100%;text-align:left;margin-top:8px;padding
 .steppers{display:grid;gap:12px;margin-top:16px}.stepper{display:grid;grid-template-columns:88px 1fr;align-items:center;gap:8px}.stepper>span{color:var(--muted);font-size:14px}
 .stepper>div{display:grid;grid-template-columns:60px 1fr 60px;gap:8px}.stepper button{min-height:56px;font-size:26px;padding:0}.stepper input{min-height:56px;padding:4px;text-align:center;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
 .big{width:100%;min-height:60px;margin-top:16px;font-size:18px}.pick{display:flex;flex-wrap:wrap;gap:8px}.pick button{text-align:left}
+.steps{list-style:decimal;padding-left:20px;margin:8px 0 12px}.steps li{padding:4px 0}a{color:var(--accent)}[data-sync]{margin-top:4px}
