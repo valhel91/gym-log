@@ -1,11 +1,12 @@
 'use strict';
 const KEY = 'gym-log:v1';
+// visit: equipment from a one-off session at another gym, kept in history but never suggested.
 // unit: what the weight counts. step: the smallest weight change on that equipment.
 const EXERCISES = {
-  'Assist Chin': { unit: 'kg assist', step: 5, assist: true },
-  'Chest Press (Insignia)': { unit: 'kg', step: 2.5 },
-  'Shoulder Press (Insignia)': { unit: 'kg', step: 2.5 },
-  'Narrow Row (Insignia)': { unit: 'kg', step: 2.5 },
+  'Assist Chin': { visit: true, unit: 'kg assist', step: 5, assist: true },
+  'Chest Press (Insignia)': { visit: true, unit: 'kg', step: 2.5 },
+  'Shoulder Press (Insignia)': { visit: true, unit: 'kg', step: 2.5 },
+  'Narrow Row (Insignia)': { visit: true, unit: 'kg', step: 2.5 },
   'Kitsas seljatõmme (masin)': { unit: 'kg per side', step: 1.25 },
   'Negatiivsed lõuatõmbed': { unit: 'kg assist', step: 7, assist: true },
   'Rinnalt surumine (Smith)': { unit: 'kg per side', step: 1.25 },
@@ -25,7 +26,7 @@ const EXERCISES = {
   'Kickbacks': { unit: 'kg', step: 2.5, reps: 'reps per leg' },
 };
 const DAYS = {
-  'Ülakeha': ['Assist Chin', 'Chest Press (Insignia)', 'Shoulder Press (Insignia)', 'Narrow Row (Insignia)', 'Biitseps (hantlid)', 'Face pulls (plokk)', 'Triitseps (kaablitel)'],
+  'Ülakeha': ['Negatiivsed lõuatõmbed', 'Rinnalt surumine (Smith)', 'Kitsas seljatõmme (masin)', 'Biitseps (hantlid)', 'Õlapress (Smith)', 'Face pulls (plokk)', 'Triitseps (kaablitel)'],
   'Alakeha': ['Rumeenia jõutõmme (RDL)', 'Puusatõsted (Booty Builder)', 'Bulgaaria käärkükk', 'Abduction (Booty Builder)', 'Plank'],
   'Kogu keha': ['Kätekõverdused', 'Negatiivsed lõuatõmbed', 'Õlatõsted küljele (hantlid)', 'Hyperextensions', 'Kickbacks'],
 };
@@ -90,7 +91,7 @@ function render() {
 }
 
 function dayPlan(day) {
-  const past = sorted().find(s => same(s.name, day))?.exercises.map(e => e.name) || [];
+  const past = sorted().find(s => same(s.name, day) && !s.exercises.some(e => meta(e.name).visit))?.exercises.map(e => e.name) || [];
   return [...new Set([...past, ...(DAYS[day] || [])])];
 }
 function planned(name) {
@@ -127,7 +128,7 @@ function workout() {
       <button data-act="start" data-day="">Other workout</button></div>`;
   }
   focusSet();
-  const editing = find(d.id), left = [...new Set([...Object.keys(EXERCISES), ...names()])].filter(n => !d.exercises.some(e => same(e.name, n)));
+  const editing = find(d.id), left = [...new Set([...Object.keys(EXERCISES), ...names()])].filter(n => !meta(n).visit && !d.exercises.some(e => same(e.name, n)));
   return `<div class="row between"><h1>${esc(d.name || 'Workout')}</h1><input class="date" type="date" data-f="date" value="${d.date}" aria-label="Date"></div>
     ${d.exercises.map((e, i) => { if (i === open) return openCard(e, i); const n = e.sets.filter(s => s.done).length;
       return `<button class="card ex" data-act="open" data-i="${i}"><b>${esc(e.name)}</b><span class="muted">${n ? `${n === e.sets.length ? '✓ ' : ''}${esc(setsText(e.name, e.sets.filter(s => s.done)))}` : esc(setsText(e.name, e.sets))}</span></button>`; }).join('')}
@@ -165,10 +166,12 @@ function series(name) {
 function progress() {
   const all = names();
   if (!all.length) return '<h1>Progress</h1><p class="muted">Finish a session and your progress for each exercise shows up here.</p>';
-  if (!all.some(n => same(n, picked))) picked = sorted()[0].exercises[0].name;
+  const usual = all.filter(n => !meta(n).visit), visits = all.filter(n => meta(n).visit);
+  const options = list => list.map(n => `<option ${same(n, picked) ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  if (!all.some(n => same(n, picked))) picked = usual[0] || all[0];
   const { title, unit, pts } = series(picked);
   const best = Math.max(...pts.map(p => p.v)), last = pts.at(-1).v;
-  return `<h1>Progress</h1><label style="margin-top:12px">Exercise<select data-f="pick">${all.map(n => `<option ${same(n, picked) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+  return `<h1>Progress</h1><label style="margin-top:12px">Exercise<select data-f="pick">${options(usual)}${visits.length ? `<optgroup label="Other gym">${options(visits)}</optgroup>` : ''}</select></label>
     <section class="card"><div class="stats"><div><span class="muted">Best</span><b>${best} <small>${unit}</small></b></div><div><span class="muted">Latest</span><b>${last} <small>${unit}</small></b></div></div></section>
     <section class="card"><h2>${title} per session</h2>
       ${pts.length > 1 ? chart(pts, unit) : '<p class="muted" style="margin-top:8px">Log this exercise once more to see a trend.</p>'}</section>
