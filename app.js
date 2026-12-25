@@ -56,7 +56,7 @@ function clean(d) {
     return { id: String(s.id || uid()), at: Number(s.at) || 0, date: s.date, name: String(s.name || ''), notes: String(s.notes || ''),
       exercises: s.exercises.map(e => ({ name: String(e.name || ''), ...(e.note != null || e.next ? { note: String(e.note ?? e.next) } : {}), sets: (e.sets || []).map(x => ({ kg: Number(x.kg) || 0, reps: Number(x.reps) || 0, ...(x.done ? { done: true } : {}) })) })) };
   };
-  return { seeded: !!d.seeded, goalsAt: Number(d.goalsAt) || 0, deleted: Object.fromEntries(Object.entries(d.deleted || {}).map(([k, v]) => [k, Number(v) || 0])), sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, drafts: Object.fromEntries(Object.values(d.drafts || {}).map(x => [x.id, session(x)])), goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
+  return { goalsAt: Number(d.goalsAt) || 0, deleted: Object.fromEntries(Object.entries(d.deleted || {}).map(([k, v]) => [k, Number(v) || 0])), sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, drafts: Object.fromEntries(Object.values(d.drafts || {}).map(x => [x.id, session(x)])), goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; }
@@ -404,7 +404,7 @@ document.addEventListener('change', async ev => {
   try {
     const incoming = clean(JSON.parse(await ev.target.files[0].text()));
     if (!confirm(`Restore ${plural(incoming.sessions.length, 'session')}? This replaces everything logged in this browser.`)) return;
-    const before = data; data = incoming; data.seeded = true;
+    const before = data; data = incoming;
     // A restore replaces the online copy too, so it has to count as the newest change.
     const now = Date.now(); data.goalsAt = now;
     data.sessions.forEach(s => { s.at = now; delete data.deleted[s.id]; });
@@ -417,22 +417,10 @@ document.addEventListener('change', async ev => {
 });
 // Two open tabs would otherwise overwrite each other's sessions.
 addEventListener('storage', ev => { if (ev.key === KEY && ev.newValue) { data = clean(JSON.parse(ev.newValue)); open = cur = null; render(); } });
-// Adds the published history once per browser, keeping anything already logged there.
-async function seed() {
-  if (loadFailed || data.seeded) return;
-  try {
-    const r = await fetch('history.json'); if (!r.ok) return;
-    const past = clean(await r.json());
-    if (data.seeded) return;
-    data.sessions.push(...past.sessions.filter(s => !find(s.id)));
-    data.goals = { ...past.goals, ...data.goals }; data.seeded = true;
-    save(); if (!data.draft) render();
-  } catch { /* Offline: tried again on the next open. */ }
-}
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 // Phones pause pages in the background, so coming back is the moment to catch up.
 addEventListener('online', () => sync());
 document.addEventListener('visibilitychange', () => { if (!document.hidden || stored(PENDING)) sync(); });
-seed().finally(() => sync());
+sync();
