@@ -55,7 +55,7 @@ function clean(d) {
     return { id: String(s.id || uid()), date: s.date, name: String(s.name || ''), notes: String(s.notes || ''),
       exercises: s.exercises.map(e => ({ name: String(e.name || ''), next: String(e.next || ''), sets: (e.sets || []).map(x => ({ kg: Number(x.kg) || 0, reps: Number(x.reps) || 0, ...(x.done ? { done: true } : {}) })) })) };
   };
-  return { sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
+  return { seeded: !!d.seeded, sessions: d.sessions.map(session), draft: d.draft ? session(d.draft) : null, goals: Object.fromEntries(Object.entries(d.goals || {}).map(([k, v]) => [k, String(v)])) };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); return true; }
@@ -289,7 +289,7 @@ document.addEventListener('change', async ev => {
   try {
     const incoming = clean(JSON.parse(await ev.target.files[0].text()));
     if (!confirm(`Restore ${plural(incoming.sessions.length, 'session')}? This replaces everything logged in this browser.`)) return;
-    const before = data; data = incoming; open = cur = null;
+    const before = data; data = incoming; data.seeded = true; open = cur = null;
     if (save()) toast('Backup restored.'); else data = before;
     render();
   } catch { toast('That file is not a gym log backup.'); }
@@ -297,6 +297,19 @@ document.addEventListener('change', async ev => {
 });
 // Two open tabs would otherwise overwrite each other's sessions.
 addEventListener('storage', ev => { if (ev.key === KEY && ev.newValue) { data = clean(JSON.parse(ev.newValue)); render(); } });
+// Adds the published history once per browser, keeping anything already logged there.
+async function seed() {
+  if (loadFailed || data.seeded) return;
+  try {
+    const r = await fetch('history.json'); if (!r.ok) return;
+    const past = clean(await r.json());
+    if (data.seeded) return;
+    data.sessions.push(...past.sessions.filter(s => !find(s.id)));
+    data.goals = { ...past.goals, ...data.goals }; data.seeded = true;
+    save(); if (!data.draft) render();
+  } catch { /* Offline: tried again on the next open. */ }
+}
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
+seed();
